@@ -120,6 +120,30 @@ function box:appendChild(child)
   child.parent = self
 end
 
+function box:getMaxScroll()
+    local props = self.properties
+    local isVertical = props.direction == kDirectionVertical
+
+    local childRects = self.childRects or {}
+    if #childRects == 0 then return 0 end
+
+    local contentEnd = 0
+    for _, rect in ipairs(childRects) do
+        local endPos = isVertical and (rect.y + rect.height) or (rect.x + rect.width)
+        contentEnd = math.max(contentEnd, endPos)
+    end
+
+    local containerSize = isVertical and self.rect.height or self.rect.width
+    local maxScroll = math.max(0, contentEnd - containerSize)
+
+    -- Disable scroll if not needed
+    if maxScroll <= 0 then
+        self.scrollPos = 0
+    end
+
+    return maxScroll
+end
+
 function box:insertChild(position, child)
   table.insert(self.children, position, child)
   child.parent = self
@@ -134,13 +158,8 @@ function box:layout(context)
   local isVertical = props.direction == kDirectionVertical
   local children = self.children
 
-  if props.scroll then
-    if isVertical then
-      constrainedHeight = math.huge
-    else
-      constrainedWidth = math.huge
-    end
-  end
+  local measureHeight = props.scroll and math.huge or constrainedHeight
+  local measureWidth = props.scroll and math.huge or constrainedWidth
 
   -- compute padding from shorthands
   local paddingTop = props.paddingTop or props.padding
@@ -176,10 +195,11 @@ function box:layout(context)
     child = children[i]
     -- determine intrinsic size of child node
     local childRect = child:layout({
-      maxWidth = remainingWidth,
-      maxHeight = remainingHeight,
-      path = context.path .. '.' .. (child.properties.id or i)
-    })
+    maxWidth = measureWidth,
+    maxHeight = measureHeight,
+    path = context.path .. '.' .. (child.properties.id or i)
+})
+
     -- accumulate flex if specified
     childFlex = child.properties.flex
     childRects[i] = childRect
@@ -215,7 +235,8 @@ function box:layout(context)
     if isVertical and totalFlex > 0 then
       actualHeight = constrainedHeight
     else
-      actualHeight = math.max(props.minHeight, math.min(intrinsicHeight + paddingTop + paddingBottom + shadow, props.maxHeight))
+      actualHeight = math.max(props.minHeight,
+        math.min(intrinsicHeight + paddingTop + paddingBottom + shadow, props.maxHeight))
       remainingHeight = 0
     end
   end
@@ -228,13 +249,13 @@ function box:layout(context)
 
   -- set initial layout position
   if isVertical then
-    y = paddingTop
+    y = paddingTop - self.scrollPos
     if totalFlex == 0 then
       if props.vAlign == kAlignCenter then y = y + floor(remainingHeight / 2) end
       if props.vAlign == kAlignEnd then y = y + remainingHeight end
     end
   else
-    x = paddingLeft
+    x = paddingLeft - self.scrollPos
     if totalFlex == 0 then
       if props.hAlign == kAlignCenter then x = x + floor(remainingWidth / 2) end
       if props.hAlign == kAlignEnd then x = x + remainingWidth end
@@ -285,7 +306,7 @@ function box:layout(context)
           child.height = innerHeight
         end
       end
-      child:offset(x, y)
+      childRects[i] = child:offsetBy(x, y)
     end
 
     -- move positioning cursor to next position
@@ -295,11 +316,39 @@ function box:layout(context)
       x = x + child.width + props.spacing
     end
   end
+
   return rect
+end
+
+---Scrolls to the desired child
+---@param index integer the index of the child to be scrolled to
+function box:scrollToChild(index)
+  local rect = self.childRects and self.childRects[index]
+  if not rect then return end
+
+  local props = self.properties
+  local isVertical = props.direction == kDirectionVertical
+  local containerSize = isVertical and self.rect.height or self.rect.width
+  local childStart = isVertical and rect.y or rect.x
+  local childEnd = isVertical and (rect.y + rect.height) or (rect.x + rect.width)
+
+  local scrollPos = self.scrollPos
+
+  if childStart < scrollPos then
+    scrollPos = childStart
+  elseif childEnd > scrollPos + containerSize then
+    scrollPos = childEnd - containerSize
+  end
+  self.scrollPos = math.max(0, math.min(scrollPos, self:getMaxScroll()))
+  print("Max scroll:", self:getMaxScroll())
+  print("Scroll position:", self.scrollPos)
 end
 
 function box:draw(rect)
   local props = self.properties
+  if props.scroll then
+    gfx.setClipRect(rect.x, rect.y, rect.width, rect.height)
+  end
   if self.style then props = tableFromDefaults(self.style, props) end
   local border = props.border
 
@@ -344,7 +393,17 @@ function box:draw(rect)
   for i = 1, #self.children do
     local child = self.children[i]
     local drawRect = self.childRects[i]:offsetBy(r.x, r.y)
+    if props.scroll then
+      if props.direction == kDirectionVertical then
+        drawRect = drawRect:offsetBy(0, -self.scrollPos)
+      else
+        drawRect = drawRect:offsetBy(-self.scrollPos, 0)
+      end
+    end
     child:draw(drawRect)
+  end
+  if props.scroll then
+    gfx.clearClipRect()
   end
 end
 
@@ -594,8 +653,8 @@ function tree:computeTabIndex(id)
   end
 
   walk(self.root)
-  
-  table.sort(tabIndex, function(a, b)
+
+  table.sort(tabIndex, function (a, b)
     return a.properties.tabIndex < b.properties.tabIndex
   end)
 
